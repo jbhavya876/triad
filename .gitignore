@@ -1,0 +1,109 @@
+# ── Rust / Cargo ──────────────────────────────────────────────────────────────
+# Compiled output for the workspace and every member crate
+/target/
+fast-path/target/
+monitoring/target/
+
+# Cargo lock is intentionally committed in workspaces (reproducible builds)
+# Cargo.lock ← do NOT ignore this
+
+# ── Python ────────────────────────────────────────────────────────────────────
+__pycache__/
+*.py[cod]
+*$py.class
+*.pyo
+
+# Virtual environments
+.venv/
+venv/
+env/
+.env/
+
+# Distribution / packaging
+*.egg-info/
+dist/
+build/
+*.egg
+*.whl
+
+# Jupyter Notebooks checkpoints
+.ipynb_checkpoints/
+
+# mypy / pyright type checker caches
+.mypy_cache/
+.pytype/
+.pyre/
+
+# pytest
+.pytest_cache/
+.coverage
+htmlcov/
+
+# ── Model Binaries ─────────────────────────────────────────────────────────────
+# The two small bootstrapped model files ARE committed (see infra/models/).
+# Exclude any large trained models that may appear in future:
+infra/models/**/*.bin.bak
+infra/models/**/*.onnx.bak
+
+# ── Database / Postgres ────────────────────────────────────────────────────────
+# Never commit local Postgres data volumes
+infra/postgres/data/
+
+# pgdump exports
+*.sql.gz
+*.dump
+
+# ── Docker ────────────────────────────────────────────────────────────────────
+# Docker override files with local secrets
+docker-compose.override.yml
+.env
+.env.local
+.env.production
+
+# ── Secrets & Keys ────────────────────────────────────────────────────────────
+*.pem
+*.key
+*.p12
+*.pfx
+secrets/
+.secrets/
+
+# ── IDE & Editor ──────────────────────────────────────────────────────────────
+# VS Code
+.vscode/
+!.vscode/extensions.json
+!.vscode/settings.json
+
+# JetBrains (CLion, PyCharm, RustRover)
+.idea/
+*.iml
+
+# Vim / Emacs swaps
+*.swp
+*.swo
+*~
+\#*\#
+.\#*
+
+# macOS
+.DS_Store
+.AppleDouble
+.LSOverride
+
+# Windows
+Thumbs.db
+ehthumbs.db
+Desktop.ini
+
+# ── Logs & Debug Output ───────────────────────────────────────────────────────
+*.log
+logs/
+*.trace
+
+# ── Temporary / Scratch Files ─────────────────────────────────────────────────
+tmp/
+temp/
+scratch/
+*.tmp
+*.bak
+*.orig

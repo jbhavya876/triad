@@ -1,0 +1,9 @@
+# .clippy.toml
+# Workspace-wide Clippy configuration.
+# Run `cargo clippy --all-targets --all-features -- -D warnings` to lint.
+
+# Allow slightly more complex functions given the financial domain logic
+cognitive-complexity-threshold = 30
+
+# Avoid false positives on large structs passed by value in hot paths
+too-many-arguments-threshold = 10

@@ -1,0 +1,10 @@
+# rust-toolchain.toml
+# Pins the Rust toolchain version for this workspace.
+# Any developer cloning this repo will automatically get the same toolchain
+# via rustup, ensuring reproducible builds.
+#
+# To update: change `channel` and re-run `cargo build` to verify compatibility.
+
+[toolchain]
+channel = "stable"
+components = ["rustfmt", "clippy"]

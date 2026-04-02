@@ -1,0 +1,23 @@
+[package]
+name = "fast-path"
+version = "0.1.0"
+edition = "2021"
+
+[dependencies]
+tokio       = { workspace = true }
+async-nats  = { workspace = true }
+serde       = { workspace = true }
+serde_json  = { workspace = true }
+uuid        = { workspace = true }
+anyhow      = { workspace = true }
+tracing     = { workspace = true }
+tracing-subscriber = { workspace = true }
+
+# We will share the events contract from the monitoring crate for now.
+# In a larger repo, shared/ would be its own crate, but we can path-link it here.
+monitoring = { path = "../monitoring" }
+futures-util = "=0.3.31"
+instant-distance = "0.6"
+tokio-postgres = "0.7"
+ort = { git = "https://github.com/pykeio/ort.git", tag = "v1.16.3" }
+ndarray = "0.15"

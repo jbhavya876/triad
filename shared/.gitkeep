@@ -1,0 +1,3 @@
+# This file ensures the shared/ directory is tracked by Git.
+# It is reserved for a future shared Rust crate that will expose common
+# types and utilities across the workspace.

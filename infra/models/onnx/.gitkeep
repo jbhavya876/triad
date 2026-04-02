@@ -1,0 +1,3 @@
+# This file ensures the infra/models/onnx/ directory is tracked by Git
+# even when the decision_brain.onnx model binary is not committed (e.g., in CI).
+# Run `python learning/export_onnx_brain.py` to regenerate the model.

@@ -1,0 +1,12 @@
+# rustfmt.toml
+# Workspace-wide Rust formatting configuration.
+# Run `cargo fmt --all` to apply.
+
+edition = "2021"
+max_width = 100          # Allow slightly wider lines than the default 80 for readability
+tab_spaces = 4
+newline_style = "Unix"
+use_field_init_shorthand = true
+use_try_shorthand = true
+imports_granularity = "Crate"   # Group imports by crate
+group_imports = "StdExternalCrate"  # std → external → local ordering
