@@ -26,7 +26,8 @@
 //! * **Take Profit**: close when unrealized PnL > $20
 //! * **Stop Loss**: close when unrealized PnL < -$10
 //! * Closed trades are published to `episodes.closed.BTC-USD` for archival by the slow path.
-
+mod risk_engine;
+use risk_engine::{RiskEngine, SafetyTier};
 mod onnx_engine;
 use onnx_engine::OnnxBrain;
 mod memory;
@@ -130,14 +131,16 @@ async fn main() -> Result<()> {
 
     // OnnxBrain: loads the ONNX decision model into memory for sub-millisecond inference
     let mut onnx_brain = OnnxBrain::new(&onnx_model_path)?;
+    let mut risk_engine = RiskEngine::new();
 
     // ─────────────────────────────────────────────────────────
     //  Main Event Loop
     // ─────────────────────────────────────────────────────────
     while let Some(msg) = messages.next().await {
+        // ⏱️ Start Health Clock
+        risk_engine.start_tick();
 
         // ── [1] Hot-Reload Check (throttled to every 5 seconds) ───────────────
-        // Allows the regime model to be updated without restarting the engine.
         if last_reload_check.elapsed().as_secs() > 5 {
             loader.check_and_reload();
             last_reload_check = Instant::now();
@@ -148,34 +151,101 @@ async fn main() -> Result<()> {
         // Deserialize the incoming NATS message; skip malformed frames silently
         let raw_event: ObservationEvent = match serde_json::from_slice(&msg.payload) {
             Ok(e) => e,
-            Err(_) => continue,
+            Err(_) => {
+                risk_engine.end_tick(); // End clock before skipping
+                continue;
+            }
         };
 
         // Extract best bid/ask from the event payload; skip if prices are missing
         let best_bid = *raw_event.payload.get("best_bid").unwrap_or(&0.0);
         let best_ask = *raw_event.payload.get("best_ask").unwrap_or(&0.0);
-        if best_bid == 0.0 || best_ask == 0.0 { continue; }
+        if best_bid == 0.0 || best_ask == 0.0 { 
+            risk_engine.end_tick(); // End clock before skipping
+            continue; 
+        }
 
-        // Mid-price is used for unrealized PnL calculations (fair value approximation)
         let current_mid = (best_bid + best_ask) / 2.0;
 
-        // ── [2] Manage Active Trade (Exit Logic) ──────────────────────────────
-        if let Some(trade) = &mut portfolio.active_trade {
-            // Compute unrealized PnL based on direction and current mid price
+        // 🛡️ Evaluate System Health
+        let tier = risk_engine.evaluate_health();
+
+        // ── [2] Evaluate New Trades (Entry Logic & Risk Overlay) ──────────────
+        if portfolio.active_trade.is_none() {
+            // KILL SWITCH / DEGRADED OVERLAY: Prevent new trades if not Tier 1
+            if tier > SafetyTier::Tier1 {
+                // Do not consult ONNX. We are degraded.
+            } else {
+                // Extract the 4 active microstructure signals from the signal vector
+                let signal_vector = &raw_event.signal_vector;
+                let spread     = signal_vector[0] as f32;
+                let imbalance  = signal_vector[1] as f32;
+                let spoofing   = signal_vector[2] as f32;
+                let vpin       = signal_vector[3] as f32;
+                
+                // Query the HNSW memory bank for the KNN win-rate
+                let mut knn_win_rate = 0.5_f32;
+                if let Some(win_rate) = memory_bank.consult_history(signal_vector, 5).await {
+                    knn_win_rate = win_rate;
+                }
+
+                // Run ONNX neural net inference
+                let features = [spread, imbalance, spoofing, vpin, knn_win_rate];
+                let predicted_direction = onnx_brain.predict(features).unwrap_or("flat");
+
+                if predicted_direction != "flat" {
+                    let size_btc = 1.0; 
+                    let entry_price = if predicted_direction == "long" { best_ask } else { best_bid }; 
+
+                    portfolio.active_trade = Some(ActiveTrade {
+                        id: uuid::Uuid::new_v4(),
+                        direction: predicted_direction.to_string(),
+                        entry_price,
+                        size_btc,
+                        opened_at_ns: raw_event.timestamp_ns,
+                        max_drawdown: 0.0,
+                        entry_context: raw_event.clone(), 
+                    });
+
+                    info!(
+                        direction = predicted_direction,
+                        price = entry_price,
+                        win_rate = format!("{:.0}%", knn_win_rate * 100.0),
+                        "TRADE OPENED (ONNX NEURAL NET)"
+                    );
+                }
+            }
+        }
+
+        // ── [3] Manage Active Trade (Exit Logic & Kill Switch) ────────────────
+        // Use .take() to temporarily pull the trade out of the portfolio for evaluation
+        if let Some(mut trade) = portfolio.active_trade.take() {
             let unrealized_pnl = if trade.direction == "long" {
                 (current_mid - trade.entry_price) * trade.size_btc
             } else {
                 (trade.entry_price - current_mid) * trade.size_btc
             };
 
-            // Track Maximum Adverse Excursion (MAE) — worst drawdown seen while open
             if unrealized_pnl < trade.max_drawdown {
                 trade.max_drawdown = unrealized_pnl;
             }
 
-            // Exit rule: Take Profit at +$20, Stop Loss at -$10
-            if unrealized_pnl > 20.0 || unrealized_pnl < -10.0 {
-                // Build the closed episode record for the slow-path archiver
+            let mut should_close = false;
+            let mut close_reason = "";
+
+            // KILL SWITCH OVERLAY: If Tier 3, liquidate immediately regardless of profit
+            if tier == SafetyTier::Tier3 {
+                should_close = true;
+                close_reason = "KILL SWITCH";
+            } else if unrealized_pnl > 20.0 {
+                should_close = true;
+                close_reason = "TAKE PROFIT";
+            } else if unrealized_pnl < -10.0 {
+                should_close = true;
+                close_reason = "STOP LOSS";
+            }
+
+            if should_close {
                 let closed_episode = ClosedEpisode {
                     id: trade.id,
                     asset_id: "BTC-USD".to_string(),
@@ -192,16 +262,13 @@ async fn main() -> Result<()> {
                     entry_observation: trade.entry_context.clone(),
                 };
 
-                // Update portfolio balance and clear the active position
                 portfolio.usd_balance += unrealized_pnl;
-                portfolio.active_trade = None;
+                // active_trade remains None because we took it out above
 
-                // Publish the closed episode to NATS for the slow-path to archive
                 match serde_json::to_vec(&closed_episode) {
                     Ok(payload) => {
                         match nats.publish("episodes.closed.BTC-USD", payload.into()).await {
                             Ok(_) => {
-                                // Flush ensures the message is dispatched immediately
                                 let _ = nats.flush().await; 
                                 info!("SUCCESS: Blasted ClosedEpisode to NATS JetStream");
                             }
@@ -214,61 +281,23 @@ async fn main() -> Result<()> {
                 info!(
                     pnl = format!("{:.2}", unrealized_pnl),
                     new_balance = format!("{:.2}", portfolio.usd_balance),
+                    reason = close_reason,
                     "TRADE CLOSED"
                 );
+            } else {
+                // Trade is still healthy, put it back in the portfolio
+                portfolio.active_trade = Some(trade);
             }
         } 
-        // ── [3] Evaluate New Trades (Entry Logic) ─────────────────────────────
-        else {
-            // Extract the 4 active microstructure signals from the signal vector
-            let signal_vector = &raw_event.signal_vector;
-            let spread     = signal_vector[0] as f32;
-            let imbalance  = signal_vector[1] as f32;
-            let spoofing   = signal_vector[2] as f32;
-            let vpin       = signal_vector[3] as f32;
-            
-            // Query the HNSW memory bank for the KNN win-rate in similar past market contexts.
-            // Falls back to 0.5 (neutral) if the index isn't built yet or context is too novel.
-            let mut knn_win_rate = 0.5_f32;
-            if let Some(win_rate) = memory_bank.consult_history(signal_vector, 5).await {
-                knn_win_rate = win_rate;
-            }
 
-            // Run ONNX neural net inference with the 5 combined features
-            let features = [spread, imbalance, spoofing, vpin, knn_win_rate];
-            let predicted_direction = onnx_brain.predict(features).unwrap_or("flat");
-
-            // Only open a trade if the model is not predicting "flat"
-            if predicted_direction != "flat" {
-                let size_btc = 1.0; // Fixed 1 BTC paper position
-                
-                // Use best ask for longs (we would "buy" at the offer) and best bid for shorts
-                let entry_price = if predicted_direction == "long" { best_ask } else { best_bid }; 
-
-                portfolio.active_trade = Some(ActiveTrade {
-                    id: uuid::Uuid::new_v4(),
-                    direction: predicted_direction.to_string(),
-                    entry_price,
-                    size_btc,
-                    opened_at_ns: raw_event.timestamp_ns,
-                    max_drawdown: 0.0,
-                    entry_context: raw_event.clone(), 
-                });
-
-                info!(
-                    direction = predicted_direction,
-                    price = entry_price,
-                    win_rate = format!("{:.0}%", knn_win_rate * 100.0),
-                    "TRADE OPENED (ONNX NEURAL NET)"
-                );
-            }
-        }
-
-        // ── [4] Heartbeat: log latency every 1000 events (~10 seconds) ────────
+        // ── [4] Heartbeat ─────────────────────────────────────────────────────
         event_count += 1;
         if event_count % 1000 == 0 {
             info!(latency_micros = start_time.elapsed().as_micros(), "Execution Engine Heartbeat");
         }
+
+        // ⏱️ End Health Clock
+        risk_engine.end_tick();
     }
 
     Ok(())
