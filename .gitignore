@@ -39,6 +39,19 @@ build/
 .coverage
 htmlcov/
 
+# ── Data Science & Machine Learning ───────────────────────────────────────────
+# Ignore raw data dumps, large datasets, and stray pickle files outside infra/models
+*.csv
+*.parquet
+*.h5
+*.npy
+*.npz
+*.pkl
+!infra/models/*.pkl
+
+# ── Dashboard / Streamlit (Module 13) ─────────────────────────────────────────
+.streamlit/secrets.toml
+
 # ── Model Binaries ─────────────────────────────────────────────────────────────
 # The two small bootstrapped model files ARE committed (see infra/models/).
 # Exclude any large trained models that may appear in future:
